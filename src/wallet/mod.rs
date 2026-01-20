@@ -4,6 +4,7 @@ mod crypto;
 
 use std::env;
 use std::path::PathBuf;
+use std::fs::File;
 
 use bitcoin::key::Secp256k1;
 use bitcoin::{Network, OutPoint, TxOut};
@@ -11,7 +12,7 @@ use bitcoin::bip32::{Xpriv, Xpub};
 use serde::{Serialize, Deserialize};
 use uuid::Uuid;
 use std::fs::OpenOptions;
-
+use anyhow::{anyhow,Result};
 use crate::wallet::utils::generate_new_mnemonic;
 use crate::wallet::crypto::encrypt_seed;
 
@@ -57,7 +58,7 @@ impl Wallet {
         }
     }
 
-    pub fn save(&self) -> Result<(), std::io::Error> {
+    pub fn save(&self) -> anyhow::Result<()> {
         let dir = Self::wallet_home();
         std::fs::create_dir_all(&dir)?;
 
@@ -72,22 +73,37 @@ impl Wallet {
         serde_json::to_writer_pretty(file, self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
-        println!("Wallet saved: {}", path.display());
+        println!("Wallet saved to: {}", path.display());
         Ok(())
     }
 
-    pub fn load(&self, passkey: String) -> Result<Wallet, std::io::Error> {
-        let dir = Self::wallet_home();
-        let path = dir.join(format!("wallet_{}.json", self.id));
+        pub fn load(id: &str, password: &str) -> Result<Wallet> {
+            let dir = Self::wallet_home();
+            let path = dir.join(format!("wallet_{}.json", id));
 
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)?;
+            let file = File::open(&path)
+                .map_err(|e| anyhow!("Can't open wallet file {}: {}", path.display(), e))?;
 
-        Ok(serde_json::from_reader(file)?)
-    }
+            let loaded_wallet: Wallet = serde_json::from_reader(file)
+                .map_err(|e| anyhow!("Can't parse wallet file {}: {}", path.display(), e))?;
+
+            let seed = crypto::decrypt_seed(&loaded_wallet.prv, password)
+                .map_err(|e| anyhow!("Decryption failed: {}", e))?;
+
+            let xpriv = Xpriv::new_master(loaded_wallet.network, &seed)
+                .map_err(|e| anyhow!("Invalid seed / xpriv: {}", e))?;
+
+            let secp = Secp256k1::new();
+            let derived_xpub = Xpub::from_priv(&secp, &xpriv);
+
+            if derived_xpub != loaded_wallet.xpub {
+                return Err(anyhow!("Incorrect password for wallet"));
+            }
+
+            // TODO: Add network calls
+
+            Ok(loaded_wallet)
+        }
 
      fn wallet_home() -> PathBuf {
         if let Ok(dir) = env::var("WALLET_HOME") {
