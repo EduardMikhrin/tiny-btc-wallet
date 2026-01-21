@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use crate::network;
 use crate::wallet::Wallet;
 use std::io::{self, Write};
+use std::ops::DerefMut;
 
 #[derive(Debug, Parser)]
 #[command(name = "tiny-btc-wallet")]
@@ -14,6 +15,13 @@ pub struct Cli {
 
     #[arg(short, long, global = true, value_enum, default_value_t = network::NetArg::Testnet)]
     pub network: network::NetArg,
+
+    #[arg(long, global = true, value_enum, default_value="user")]
+    pub rpc_user: String,
+
+    #[arg(long, global = true, value_enum, default_value="password")]
+    pub rpc_password: String,
+
 }
 
 #[derive(Debug, Subcommand)]
@@ -24,6 +32,8 @@ pub enum Commands {
         wallet_id: String,
     },
     Info,
+    Address,
+    Balance,
     Exit,
 }
 
@@ -41,6 +51,10 @@ pub struct AppState {
 
 pub async fn run(mut cli: Cli) -> Result<()> {
     let mut state = AppState::default();
+
+    if std::env::var("WALLET_HOME").is_ok() {
+        cli.wallet_dir_path = std::env::var("WALLET_HOME").unwrap();
+    }
 
     println!("Tiny Bitcoin Wallet CLI");
     println!("Current: dir='{}', network={}", cli.wallet_dir_path, cli.network);
@@ -98,18 +112,51 @@ async fn handle_command(cli: &mut Cli, state: &mut AppState, cmd: Commands) -> R
             state.wallet = Some(loaded_wallet);
         }
         Commands::Info => {
-            match (&state.wallet_id, &state.wallet) {
+            match (&state.wallet_id, &mut state.wallet) {
                 (Some(id), Some(w)) => {
+                    let balance = w.balance().unwrap_or(0);
                     println!("Wallet in memory:");
                     println!("id: {}", id);
                     println!("network: {:?}", w.network);
                     println!("next_receive: {}", w.next_receive);
+                    println!("balance: {} sats", balance);
                 }
                 (Some(id), None) => {
                     println!("Wallet id is set: {id}, but wallet object is not loaded.");
                 }
                 _ => {
                     println!("No wallet loaded.");
+                }
+            }
+        }
+        Commands::Address => {
+            match (&state.wallet_id, &mut state.wallet) {
+                (Some(id), Some(wallet)) => {
+                    let address = wallet.derive_address().expect("wallet not found");
+                    println!("Wallet address: {address}");
+                },
+
+                (Some(id), None) => {
+                    println!("Wallet id is set: {id}, but wallet object is not loaded.");
+                }
+                _ => {
+                    println!("No wallet found.");
+                }
+            }
+        }
+
+        Commands::Balance => {
+            match (&state.wallet_id, &mut state.wallet) {
+                (Some(id), Some(wallet)) => {
+                    let balance = wallet.balance().expect("wallet not found");
+                    println!("Wallet balance: {balance} sats");
+                },
+
+                (Some(id), None) => {
+                    println!("Wallet id is set: {id}, but wallet object is not loaded.");
+                }
+                _ => {
+                    println!("No wallet found.");
                 }
             }
         }
